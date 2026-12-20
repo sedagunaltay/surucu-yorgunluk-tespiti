@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+venv/
+.venv/
+.vscode/
+.idea/
+
+# MediaPipe modeli ilk çalıştırmada otomatik iner
+models/
+
+# Yolculuk kayıtları
+logs/
