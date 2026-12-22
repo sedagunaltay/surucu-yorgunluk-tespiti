@@ -1,2 +1,5 @@
 opencv-python>=4.8
 numpy>=1.24
+mediapipe==0.10.32   # kodun test edildiği sürüm
+# Sadece Raspberry Pi + buzzer kullanacaksan:
+# gpiozero
