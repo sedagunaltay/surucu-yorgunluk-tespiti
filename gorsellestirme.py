@@ -14,8 +14,22 @@ from preprocessing import histogram_ciz
 YAZI = cv2.FONT_HERSHEY_SIMPLEX
 BEYAZ = (255, 255, 255)
 YESIL = (80, 220, 80)
+TURUNCU = (0, 165, 255)
 KIRMIZI = (0, 0, 255)
 SARI = (0, 220, 255)
+
+SEVIYE_RENGI = {"KALIBRASYON": SARI, "NORMAL": YESIL,
+                "UYARI": TURUNCU, "ALARM": KIRMIZI}
+
+OLAY_MESAJI = {
+    "GOZ_KAPALI": "UYKU ALARMI! GOZLER KAPALI",
+    "BAS_DUSMESI": "BAS DUSMESI! UYANIN",
+    "YORGUNLUK_PERCLOS": "Yorgunluk belirtisi - mola verin",
+    "SIK_ESNEME": "Sik esneme - mola verin",
+    "YOLA_BAKMIYOR": "Yola bakin!",
+    "SURUCU_YOK": "Surucu gorunmuyor",
+}
+
 
 def yazi(kare, metin, konum, renk=BEYAZ, olcek=0.55, kalinlik=1):
     # Önce siyah gölge, sonra yazı: her arka planda okunur.
@@ -85,3 +99,32 @@ def bilgi_paneli(kare, satirlar):
     yari_saydam_kutu(kare, 5, 5, 270, 5 + yukseklik)
     for i, (metin, renk) in enumerate(satirlar):
         yazi(kare, metin, (15, 28 + 22 * i), renk)
+
+
+def durum_ciz(kare, durum):
+    """Uyarı seviyesine göre çerçeve ve ortada büyük mesaj."""
+    h, w = kare.shape[:2]
+    renk = SEVIYE_RENGI.get(durum.seviye, BEYAZ)
+
+    if durum.seviye == "KALIBRASYON":
+        metin = "Kalibrasyon: kameraya normal bakin"
+        yazi(kare, metin, (w // 2 - 190, h - 40), SARI, 0.65, 2)
+        x1, x2 = w // 2 - 150, w // 2 + 150
+        cv2.rectangle(kare, (x1, h - 28), (x2, h - 18), BEYAZ, 1)
+        cv2.rectangle(kare, (x1, h - 28),
+                      (x1 + int(300 * durum.kalibrasyon_ilerleme), h - 18), SARI, -1)
+        return
+
+    if durum.seviye in ("UYARI", "ALARM"):
+        kalinlik = 14 if durum.seviye == "ALARM" else 6
+        cv2.rectangle(kare, (0, 0), (w - 1, h - 1), renk, kalinlik)
+        # En önemli olayın mesajını ortaya yaz
+        oncelik = ["GOZ_KAPALI", "BAS_DUSMESI", "SURUCU_YOK", "YOLA_BAKMIYOR",
+                   "YORGUNLUK_PERCLOS", "SIK_ESNEME"]
+        for olay in oncelik:
+            if olay in durum.aktif_olaylar:
+                metin = OLAY_MESAJI[olay]
+                olcek = 0.9 if durum.seviye == "ALARM" else 0.7
+                (tw, _), _ = cv2.getTextSize(metin, YAZI, olcek, 2)
+                yazi(kare, metin, ((w - tw) // 2, h // 2 + 120), renk, olcek, 2)
+                break

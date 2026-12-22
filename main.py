@@ -1,14 +1,16 @@
 """
-Sürücü Yorgunluk Tespit Sistemi - Adım 2: Yüz noktaları ve EAR / MAR / baş açısı
+Sürücü Yorgunluk Tespit Sistemi
 
 Kullanım:
     python main.py                      # bilgisayar kamerası
     python main.py --kamera 1           # harici kamera
     python main.py --kaynak video.mp4   # kayıtlı video ile test
+    python main.py --sessiz             # sesli alarm kapalı
 
 Tuşlar:
     q / ESC : çıkış
     p       : ön işleme karşılaştırma görünümü aç/kapat
+    c       : yeniden kalibrasyon
 """
 import argparse
 import time
@@ -16,10 +18,14 @@ import time
 import cv2
 
 import config
+from alarm import Alarm
+from drowsiness import YorgunlukAnalizci
 from features import bas_acilari, goz_ear, mar
-from gorsellestirme import (BEYAZ, SARI, EarGrafigi, bilgi_paneli,
-                            konturlari_ciz, on_isleme_karsilastirma, yazi)
+from gorsellestirme import (BEYAZ, KIRMIZI, SEVIYE_RENGI, YESIL, EarGrafigi,
+                            bilgi_paneli, durum_ciz, konturlari_ciz,
+                            on_isleme_karsilastirma)
 from landmarks import YuzNoktaBulucu
+from logger import YolculukKaydi
 from preprocessing import on_isle, yeniden_boyutlandir
 
 PENCERE = "Surucu Yorgunluk Tespiti"
@@ -30,6 +36,7 @@ def argumanlari_al():
     p.add_argument("--kaynak", help="Video dosyası yolu (verilmezse kamera)")
     p.add_argument("--kamera", type=int, default=config.KAMERA_INDEX,
                    help="Kamera numarası")
+    p.add_argument("--sessiz", action="store_true", help="Sesli alarmı kapat")
     return p.parse_args()
 
 
@@ -41,6 +48,9 @@ def main():
         raise SystemExit("Kamera / video açılamadı. --kamera numarasını kontrol et.")
 
     bulucu = YuzNoktaBulucu()
+    analizci = YorgunlukAnalizci()
+    alarm = Alarm(gpio_pin=config.BUZZER_GPIO_PIN, sessiz=args.sessiz)
+    kayit = YolculukKaydi()
     grafik = EarGrafigi()
 
     karsilastirma_gorunumu = False
@@ -71,36 +81,48 @@ def main():
             # 3-4) YÜZ ALGILAMA + YÜZ NOKTALARI
             sonuc = bulucu.bul(islenmis, t * 1000)
 
-            gosterim = islenmis.copy()
-            satirlar = []
-
             # 5) ÖZNİTELİK ÇIKARMA
+            olcum = None
+            gosterim = islenmis.copy()
             if sonuc is not None:
                 noktalar = sonuc["noktalar"]
-                sol, sag, ear_ort = goz_ear(noktalar)
-                agiz = mar(noktalar)
+                _, _, ear_ort = goz_ear(noktalar)
+                olcum = {"ear": ear_ort, "mar": mar(noktalar),
+                         "pitch": None, "yaw": None}
                 acilar = bas_acilari(sonuc["matris"])
-
-                konturlari_ciz(gosterim, noktalar)
-                grafik.ekle(ear_ort)
-                satirlar += [
-                    (f"EAR: {ear_ort:.3f}  (sol {sol:.2f} / sag {sag:.2f})", BEYAZ),
-                    (f"MAR: {agiz:.3f}", BEYAZ),
-                ]
                 if acilar is not None:
-                    pitch, yaw, roll = acilar
-                    satirlar.append((f"Bas: egim {pitch:+.0f} donus {yaw:+.0f} "
-                                     f"yatma {roll:+.0f}", BEYAZ))
-            else:
-                yazi(gosterim, "Yuz bulunamadi", (10, gosterim.shape[0] - 20), SARI, 0.7, 2)
+                    olcum["pitch"], olcum["yaw"], _ = acilar
+
+            # 6) ZAMANSAL ANALİZ VE KARAR
+            durum = analizci.guncelle(t, olcum)
+            alarm.ayarla(durum.seviye if durum.seviye in ("UYARI", "ALARM") else None)
+            for olay in durum.yeni_olaylar:
+                kayit.kaydet(t, olay, durum)
+                print(f"[{t:7.1f} sn] {olay}")
+            kayit.adim(t, durum)
+
+            # 7) GÖRSELLEŞTİRME
+            if sonuc is not None:
+                goz_rengi = KIRMIZI if durum.goz_kapali_sure > 0 else YESIL
+                konturlari_ciz(gosterim, sonuc["noktalar"], goz_rengi)
+                grafik.ekle(durum.ear)
 
             simdi = time.monotonic()
             fps = 0.9 * fps + 0.1 / max(simdi - onceki_kare_zamani, 1e-6)
             onceki_kare_zamani = simdi
-            satirlar.append((f"{'GECE' if gece else 'GUNDUZ'} modu  |  FPS: {fps:.0f}", BEYAZ))
 
+            satirlar = [
+                (f"Durum: {durum.seviye}", SEVIYE_RENGI[durum.seviye]),
+                (f"EAR: {durum.ear:.3f}  (esik {durum.ear_esik:.3f})", BEYAZ),
+                (f"Goz kapali: {durum.goz_kapali_sure:.1f} sn", BEYAZ),
+                (f"PERCLOS: %{durum.perclos * 100:.1f}", BEYAZ),
+                (f"Esneme (5 dk): {durum.esneme_sayisi}", BEYAZ),
+                (f"Bas: egim {durum.pitch_sapma:+.0f}  donus {durum.yaw_sapma:+.0f}", BEYAZ),
+                (f"{'GECE' if gece else 'GUNDUZ'} modu  |  FPS: {fps:.0f}", BEYAZ),
+            ]
             bilgi_paneli(gosterim, satirlar)
-            grafik.ciz(gosterim)
+            grafik.ciz(gosterim, esik=durum.ear_esik)
+            durum_ciz(gosterim, durum)
 
             if karsilastirma_gorunumu:
                 cv2.imshow(PENCERE, on_isleme_karsilastirma(kare, islenmis, gece))
@@ -112,7 +134,12 @@ def main():
                 break
             if tus == ord("p"):
                 karsilastirma_gorunumu = not karsilastirma_gorunumu
+            if tus == ord("c"):
+                analizci.yeniden_kalibre()
+                print("Yeniden kalibrasyon başladı.")
     finally:
+        alarm.kapat()
+        kayit.kapat()
         bulucu.kapat()
         kaynak.release()
         cv2.destroyAllWindows()
